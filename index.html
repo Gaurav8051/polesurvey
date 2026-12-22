@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pole Survey</title>
+<style>
+:root{color-scheme:light;--bg:#eef1f0;--card:#fff;--ink:#10262b;--mut:#4d6368;--line:#b9c7c6;--go:#006d5b;--mark:#ffc400}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#0d1a1d;--card:#16282c;--ink:#eef6f5;--mut:#9db5b8;--line:#38545a;--go:#0b8570}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px system-ui,sans-serif;padding:10px;max-width:640px;margin:auto}
+section{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px;margin-bottom:10px}
+h1{font-size:20px;margin:4px 0 10px}h2{font-size:17px;margin:0 0 8px}
+input,textarea,select,button{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:6px;padding:11px;width:100%}
+label{display:block;margin-top:10px;color:var(--mut);font-size:14px}
+button{font-weight:600;cursor:pointer}
+button.go{background:var(--go);color:#fff;border-color:var(--go)}
+button:disabled{opacity:.45}
+.row{display:flex;gap:8px;margin-top:10px}
+#poles{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+#poles button{padding:8px 2px;font-size:13px}
+#poles b{display:block;font-size:18px;letter-spacing:2px}
+#poles .on{background:var(--mark);color:#10262b;border-color:#10262b}
+#acc{font-size:44px;font-weight:700;line-height:1.1}
+.mut{color:var(--mut);font-size:14px}
+#msg{position:sticky;top:6px;background:var(--mark);color:#10262b;border-radius:6px;padding:10px;font-weight:600;z-index:2}
+#msg:empty{display:none}
+img{max-width:100%;border-radius:6px;margin-top:8px}
+.pt{display:flex;justify-content:space-between;gap:8px;border-top:1px solid var(--line);padding:9px 0}
+.pt button{width:auto;padding:6px 10px}
+</style>
+</head>
+<body>
+<h1>Pole Survey</h1>
+<div id="msg" role="status"></div>
+
+<section>
+<div class="mut">GPS accuracy now</div>
+<div id="acc">--</div>
+<div id="live" class="mut">Waiting for GPS. Allow location access.</div>
+<div class="row"><button id="cap" class="go">Capture this point</button></div>
+<div id="fix" class="mut" style="margin-top:8px">Stand at the point, then capture. It averages for 30 seconds.</div>
+</section>
+
+<section>
+<h2 id="head">New point</h2>
+<label for="sr">Sr. no.</label><input id="sr" type="number" inputmode="numeric">
+<label>Pole structure</label><div id="poles"></div>
+<label for="name">Location name (key points)</label><input id="name">
+<label for="note">Remarks</label><textarea id="note" rows="2"></textarea>
+<label for="photo">Photo</label><input id="photo" type="file" accept="image/*" capture="environment">
+<div id="prev"></div>
+<div class="row"><button id="save" class="go">Save point</button><button id="clear">Clear</button></div>
+</section>
+
+<section>
+<h2>Saved points: <span id="count">0</span></h2>
+<div id="backinfo" class="mut"></div>
+<div class="row"><button id="zip" class="go">Export all (ZIP)</button><button id="csv">CSV for Excel</button></div>
+<div class="row"><button id="bak">Backup file</button><button id="res">Restore backup</button></div>
+<input id="file" type="file" accept=".json,application/json" hidden>
+<label for="off">Elevation correction in metres (added to exports)</label>
+<input id="off" type="number" step="0.1" value="0">
+<label for="find">Find by sr. no. or name</label><input id="find">
+<div id="list"></div>
+</section>
+
+<script>
+const $=id=>document.getElementById(id);
+const TYPES=['No pole','Single pole','Double pole (DP)','Three pole','Four pole','Five pole','Six pole'];
+let db,pts=[],poles=2,fix=null,photo=null,editId=null,samples=null,timer,lastBackup=0;
+
+const say=t=>{$('msg').textContent=t;clearTimeout(say.t);say.t=setTimeout(()=>$('msg').textContent='',6000)};
+const run=(s,mode,fn)=>new Promise((ok,no)=>{const t=db.transaction(s,mode),r=fn(t.objectStore(s));t.oncomplete=()=>ok(r.result);t.onerror=t.onabort=()=>no(t.error)});
+const put=(s,v)=>run(s,'readwrite',o=>o.put(v));
+
+function drawPoles(){
+  $('poles').innerHTML=TYPES.map((t,i)=>`<button type="button" data-n="${i}" class="${i==poles?'on':''}" aria-pressed="${i==poles}" aria-label="${t}"><b>${i?'|'.repeat(i):'–'}</b>${i}${i==2?' (DP)':''}</button>`).join('');
+}
+$('poles').onclick=e=>{const b=e.target.closest('button');if(b){poles=+b.dataset.n;drawPoles();draft()}};
+
+function showFix(){
+  $('fix').textContent=fix?`Captured: ${fix.lat.toFixed(7)}, ${fix.lon.toFixed(7)} | elevation ${fix.alt==null?'not available':fix.alt.toFixed(1)+' m'} | ±${fix.acc.toFixed(1)} m | ${fix.n} readings`:'Stand at the point, then capture. It averages for 30 seconds.';
+}
+function showPhoto(){
+  $('prev').innerHTML='';
+  if(!photo)return;
+  const i=new Image();i.src=URL.createObjectURL(photo);i.onload=()=>URL.revokeObjectURL(i.src);i.alt='Point photo';
+  $('prev').append(i);
+}
+function draft(){
+  if(db)put('meta',{k:'draft',v:{sr:$('sr').value,name:$('name').value,note:$('note').value,poles,fix,photo,editId}}).catch(()=>say('Draft not saved. Check phone storage.'));
+}
+['sr','name','note'].forEach(i=>$(i).oninput=draft);
+
+/* GPS */
+if(!navigator.geolocation)$('live').textContent='This browser has no GPS access.';
+else navigator.geolocation.watchPosition(p=>{
+  const c=p.coords;
+  $('acc').textContent='±'+c.accuracy.toFixed(1)+' m';
+  $('live').textContent=`${c.latitude.toFixed(6)}, ${c.longitude.toFixed(6)} | elevation ${c.altitude==null?'n/a':c.altitude.toFixed(1)+' m'}`;
+  if(samples){samples.push({lat:c.latitude,lon:c.longitude,alt:c.altitude,acc:c.accuracy,altAcc:c.altitudeAccuracy});$('cap').textContent=`Stop capture (${samples.length} readings)`}
+},e=>{$('live').textContent=e.code==1?'Location blocked. Open from an https link and allow location.':'No GPS signal. Move to open sky.'},{enableHighAccuracy:true,maximumAge:0});
+
+function stop(){
+  clearTimeout(timer);
+  const s=samples;samples=null;$('cap').textContent='Capture this point';
+  if(!s||!s.length)return say('No GPS readings received. Capture again.');
+  const best=Math.min(...s.map(x=>x.acc)),use=s.filter(x=>x.acc<=best*1.5+1);
+  const avg=(a,k)=>{let t=0,w=0;for(const x of a){const q=1/Math.max(x.acc,1)**2;t+=x[k]*q;w+=q}return t/w};
+  const h=use.filter(x=>x.alt!=null),aa=h.filter(x=>x.altAcc!=null);
+  fix={lat:avg(use,'lat'),lon:avg(use,'lon'),alt:h.length?avg(h,'alt'):null,acc:avg(use,'acc'),altAcc:aa.length?avg(aa,'altAcc'):null,n:use.length,time:new Date().toISOString()};
+  showFix();draft();navigator.vibrate&&navigator.vibrate(200);
+  say(fix.acc>10?'Weak accuracy. Move to open sky and capture again.':'Captured. Fill details and save.');
+}
+$('cap').onclick=()=>{
+  if(samples)return stop();
+  samples=[];fix=null;showFix();$('cap').textContent='Stop capture (0 readings)';
+  timer=setTimeout(stop,30000);
+  navigator.wakeLock&&navigator.wakeLock.request('screen').catch(()=>{});
+};
+
+$('photo').onchange=async e=>{
+  const f=e.target.files[0];if(!f)return;
+  try{
+    const b=await createImageBitmap(f),k=Math.min(1,1600/Math.max(b.width,b.height)),c=document.createElement('canvas');
+    c.width=b.width*k;c.height=b.height*k;c.getContext('2d').drawImage(b,0,0,c.width,c.height);
+    photo=await new Promise(r=>c.toBlob(r,'image/jpeg',.8));
+  }catch{photo=f}
+  showPhoto();draft();
+};
+
+function reset(){
+  fix=photo=editId=null;poles=2;
+  $('sr').value=pts.reduce((m,p)=>Math.max(m,p.sr),0)+1;
+  $('name').value=$('note').value=$('photo').value='';
+  $('head').textContent='New point';$('save').textContent='Save point';
+  drawPoles();showFix();showPhoto();draft();
+}
+$('clear').onclick=()=>{samples=null;clearTimeout(timer);$('cap').textContent='Capture this point';reset()};
+
+$('save').onclick=async()=>{
+  if(samples)return say('Capture is still running. Wait or tap Stop.');
+  const sr=+$('sr').value;
+  if(!fix)return say('Capture the point first.');
+  if(!sr)return say('Enter a sr. no.');
+  if(pts.some(p=>p.sr==sr&&p.id!=editId))return say(`Sr. no. ${sr} already exists. Use another number.`);
+  const p={...fix,id:editId||Date.now(),sr,poles,name:$('name').value.trim(),note:$('note').value.trim(),photo};
+  try{await put('pts',p)}catch{return say('NOT SAVED. Free some phone storage and try again.')}
+  await load();reset();say(`Saved point ${sr}.`);
+};
+
+async function load(){pts=(await run('pts','readonly',o=>o.getAll())).sort((a,b)=>a.sr-b.sr);render()}
+function render(){
+  $('count').textContent=pts.length;
+  const q=$('find').value.toLowerCase();
+  $('list').innerHTML='';
+  for(const p of pts.filter(p=>!q||String(p.sr)==q||p.name.toLowerCase().includes(q)).reverse()){
+    const d=document.createElement('div');d.className='pt';
+    const t=document.createElement('div');
+    t.textContent=`${p.sr}. ${TYPES[p.poles]}${p.name?' - '+p.name:''}${p.photo?' [photo]':''} (±${p.acc.toFixed(0)} m)`;
+    const box=document.createElement('div');box.style.display='flex';box.style.gap='6px';
+    const e=document.createElement('button'),x=document.createElement('button');
+    e.textContent='Edit';x.textContent='Delete';
+    e.onclick=()=>{
+      editId=p.id;poles=p.poles;photo=p.photo;
+      fix={lat:p.lat,lon:p.lon,alt:p.alt,acc:p.acc,altAcc:p.altAcc,n:p.n,time:p.time};
+      $('sr').value=p.sr;$('name').value=p.name;$('note').value=p.note;$('photo').value='';
+      $('head').textContent='Editing point '+p.sr;$('save').textContent='Save changes';
+      drawPoles();showFix();showPhoto();draft();$('head').scrollIntoView();
+    };
+    x.onclick=async()=>{if(confirm(`Delete point ${p.sr}?`)){await run('pts','readwrite',o=>o.delete(p.id));await load()}};
+    box.append(e,x);d.append(t,box);$('list').append(d);
+  }
+  const n=pts.filter(p=>(p.saved||p.id)>lastBackup).length;
+  $('backinfo').textContent=n?`${n} points added since your last backup.`:'';
+}
+$('find').oninput=render;
+$('off').onchange=()=>put('meta',{k:'off',v:+$('off').value});
+
+/* Export */
+const stamp=()=>new Date().toISOString().slice(0,16).replace(/[:T]/g,'-');
+const photoName=p=>`photos/point-${p.sr}.jpg`;
+function download(blob,name){
+  const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;
+  document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+}
+function dist(a,b){
+  const r=Math.PI/180,h=Math.sin((b.lat-a.lat)*r/2)**2+Math.cos(a.lat*r)*Math.cos(b.lat*r)*Math.sin((b.lon-a.lon)*r/2)**2;
+  return 12742000*Math.asin(Math.sqrt(h));
+}
+function csvText(){
+  const off=+$('off').value||0,f=(v,d)=>v==null?'':v.toFixed(d);
+  const rows=[['Sr No','Poles','Pole Structure','Location Name','Remarks','Latitude','Longitude','GPS Elevation (m)','Corrected Elevation (m)','Accuracy (m)','Elevation Accuracy (m)','Readings','Distance From Previous (m)','Captured At','Photo File','Map Link']];
+  pts.forEach((p,i)=>rows.push([p.sr,p.poles,TYPES[p.poles],p.name,p.note,f(p.lat,7),f(p.lon,7),f(p.alt,1),p.alt==null?'':f(p.alt+off,1),f(p.acc,1),f(p.altAcc,1),p.n,i?f(dist(pts[i-1],p),1):'',new Date(p.time).toLocaleString(),p.photo?photoName(p):'',`https://maps.google.com/?q=${p.lat.toFixed(7)},${p.lon.toFixed(7)}`]));
+  return '\ufeff'+rows.map(r=>r.map(v=>`"${String(v).replace(/"/g,'""')}"`).join(',')).join('\r\n');
+}
+function kmlText(){
+  const off=+$('off').value||0,x=s=>s.replace(/&/g,'&amp;').replace(/</g,'&lt;');
+  return `<?xml version="1.0" encoding="UTF-8"?><kml xmlns="http://www.opengis.net/kml/2.2"><Document>${pts.map(p=>`<Placemark><name>${p.sr}${p.name?' '+x(p.name):''}</name><description>${TYPES[p.poles]} ${x(p.note)}</description><Point><coordinates>${p.lon},${p.lat},${p.alt==null?0:p.alt+off}</coordinates></Point></Placemark>`).join('')}</Document></kml>`;
+}
+const CRC=Array.from({length:256},(_,n)=>{for(let k=0;k<8;k++)n=n&1?0xEDB88320^(n>>>1):n>>>1;return n>>>0});
+const crc=d=>{let c=-1;for(const b of d)c=CRC[(c^b)&255]^(c>>>8);return(~c)>>>0};
+const bin=(...a)=>{const b=[];for(const[v,n]of a)for(let i=0;i<n;i++)b.push((v>>>8*i)&255);return new Uint8Array(b)};
+function makeZip(files){
+  const out=[],dir=[];let pos=0,size=0;
+  for(const f of files){
+    const n=new TextEncoder().encode(f.name),c=crc(f.data),l=f.data.length;
+    const common=[[20,2],[0x800,2],[0,2],[0,2],[23585,2],[c,4],[l,4],[l,4],[n.length,2],[0,2]];
+    const head=bin([0x04034b50,4],...common);
+    const cd=bin([0x02014b50,4],[20,2],...common,[0,2],[0,2],[0,2],[0,4],[pos,4]);
+    out.push(head,n,f.data);dir.push(cd,n);
+    pos+=head.length+n.length+l;size+=cd.length+n.length;
+  }
+  return new Blob([...out,...dir,bin([0x06054b50,4],[0,2],[0,2],[files.length,2],[files.length,2],[size,4],[pos,4],[0,2])],{type:'application/zip'});
+}
+$('csv').onclick=()=>{if(!pts.length)return say('No points to export.');download(new Blob([csvText()],{type:'text/csv'}),`survey-${stamp()}.csv`)};
+$('zip').onclick=async()=>{
+  if(!pts.length)return say('No points to export.');
+  const enc=new TextEncoder();
+  const files=[{name:'points.csv',data:enc.encode(csvText())},{name:'points.kml',data:enc.encode(kmlText())}];
+  for(const p of pts)if(p.photo)files.push({name:photoName(p),data:new Uint8Array(await p.photo.arrayBuffer())});
+  download(makeZip(files),`survey-${stamp()}.zip`);
+};
+$('bak').onclick=async()=>{
+  if(!pts.length)return say('No points to back up.');
+  const url=b=>new Promise(r=>{const f=new FileReader();f.onload=()=>r(f.result);f.readAsDataURL(b)});
+  const all=[];for(const p of pts)all.push({...p,photo:p.photo?await url(p.photo):null});
+  download(new Blob([JSON.stringify(all)],{type:'application/json'}),`survey-backup-${stamp()}.json`);
+  lastBackup=Date.now();await put('meta',{k:'backup',v:lastBackup});render();
+  say('Backup downloaded. Send a copy to Drive or WhatsApp.');
+};
+$('res').onclick=()=>$('file').click();
+$('file').onchange=async e=>{
+  try{
+    let added=0,skipped=0;
+    for(const p of JSON.parse(await e.target.files[0].text())){
+      if(pts.some(q=>q.id==p.id||q.sr==p.sr)){skipped++;continue}
+      p.photo=p.photo?await(await fetch(p.photo)).blob():null;
+      await put('pts',p);added++;
+    }
+    await load();reset();say(`Restored ${added} points. Skipped ${skipped} already present.`);
+  }catch{say('Restore failed. Choose a survey backup .json file.')}
+  e.target.value='';
+};
+
+/* Start */
+drawPoles();
+const open=indexedDB.open('polesurvey',1);
+open.onupgradeneeded=()=>{open.result.createObjectStore('pts',{keyPath:'id'});open.result.createObjectStore('meta',{keyPath:'k'})};
+open.onerror=()=>say('Storage unavailable. Do not use private/incognito mode.');
+open.onsuccess=async()=>{
+  db=open.result;
+  const get=async k=>(await run('meta','readonly',o=>o.get(k)))?.v;
+  lastBackup=await get('backup')||0;$('off').value=await get('off')||0;
+  const d=await get('draft');
+  await load();
+  if(d&&(d.fix||d.photo||d.name||d.note)){
+    ({poles,fix,photo,editId}=d);$('sr').value=d.sr;$('name').value=d.name;$('note').value=d.note;
+    if(editId){$('head').textContent='Editing point '+d.sr;$('save').textContent='Save changes'}
+    drawPoles();showFix();showPhoto();
+  }else reset();
+  navigator.storage?.persist?.();
+};
+if('serviceWorker' in navigator&&location.protocol.startsWith('http'))navigator.serviceWorker.register('sw.js').then(()=>navigator.serviceWorker.ready).then(()=>say('Ready to work offline.'));
+</script>
+</body>
+</html>
