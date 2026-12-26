@@ -31,7 +31,7 @@ img{max-width:100%;border-radius:6px;margin-top:8px}
 </style>
 </head>
 <body>
-<h1>Pole Survey <small class="mut">v4</small></h1>
+<h1>Pole Survey <small class="mut">v5</small></h1>
 <div id="msg" role="status"></div>
 
 <section>
@@ -62,7 +62,7 @@ img{max-width:100%;border-radius:6px;margin-top:8px}
 
 <section>
 <h2>Import points from CSV or Excel</h2>
-<div class="mut">File needs latitude and longitude columns. Elevation, name and poles columns are optional. Without headers, columns are read as lat, lon, elevation.</div>
+<div class="mut">File needs latitude and longitude columns. Elevation, no. of poles (0 to 6, or single, double, DP...) and name columns are optional. Without headers, columns are read as lat, lon, elevation, poles.</div>
 <input id="ifile" type="file" accept=".csv,.txt,.xlsx" style="margin-top:8px">
 <div id="isum" class="mut" style="margin-top:6px"></div>
 <label for="imode">Insert</label><select id="imode"><option value="end">At the end</option><option value="start">At the start</option><option value="after">After point number below</option></select>
@@ -257,19 +257,20 @@ async function readXlsx(buf){
     rows.push([...row].map(x=>x==null?'':x))}
   return rows.filter(r=>r.some(x=>String(x).trim()));
 }
+const pcv=v=>{v=String(v==null?'':v).trim().toLowerCase();if(v==='')return null;const n=parseInt(v);if(n>=0&&n<=6)return n;return /sing/.test(v)?1:/doub|dp\b/.test(v)?2:/tri|three/.test(v)?3:/four/.test(v)?4:/five/.test(v)?5:/six/.test(v)?6:null};
 function toPts(rows){
   const hd=rows[0].map(x=>String(x).trim().toLowerCase()),f=re=>hd.findIndex(h=>re.test(h));
   let a=f(/^(lat|latitude|y)\b/),b=f(/^(lon|long|lng|longitude|x)\b/),c=f(/^(ele|elev|elevation|alt|altitude|height|z)/),s=1;
-  const nm=f(/^(name|location|location name|pole name|label)$/),pl=f(/^(poles|no of poles|no\. of poles)$/);
-  if(a<0||b<0){if(isNaN(parseFloat(rows[0][0])))return null;a=0;b=1;c=2;s=0}
-  const num=v=>parseFloat(String(v==null?'':v).replace(',','.')),list=[];let skipped=0,noEl=0;
+  const nm=f(/^(name|location|location name|pole name|label)$/);let pl=f(/^(?!.*name).*(pole|structure)/);
+  if(a<0||b<0){if(isNaN(parseFloat(rows[0][0])))return null;a=0;b=1;c=2;pl=rows[0].length>3?3:-1;s=0}
+  const num=v=>parseFloat(String(v==null?'':v).replace(',','.')),list=[];let skipped=0,noEl=0,noPl=0;
   for(const r of rows.slice(s)){
     const lat=num(r[a]),lon=num(r[b]);
     if(!(Math.abs(lat)<=90&&Math.abs(lon)<=180)){skipped++;continue}
-    const alt=c>=0?num(r[c]):NaN,pc=pl>=0?parseInt(r[pl]):NaN;if(isNaN(alt))noEl++;
-    list.push({lat,lon,alt:isNaN(alt)?null:alt,poles:pc>=0&&pc<=6?pc:null,name:nm>=0?String(r[nm]||'').trim():''});
+    const alt=c>=0?num(r[c]):NaN,pc=pl>=0?pcv(r[pl]):null;if(isNaN(alt))noEl++;if(pc==null)noPl++;
+    list.push({lat,lon,alt:isNaN(alt)?null:alt,poles:pc,name:nm>=0?String(r[nm]||'').trim():''});
   }
-  return{list,skipped,noEl};
+  return{list,skipped,noEl,noPl};
 }
 let imp=null;
 $('ifile').onchange=async e=>{
@@ -278,7 +279,7 @@ $('ifile').onchange=async e=>{
     const r=toPts(/\.xlsx$/i.test(f.name)?await readXlsx(await f.arrayBuffer()):parseCSV(await f.text()));
     if(!r||!r.list.length)return say('No latitude/longitude found. Check the column headers.');
     imp=r.list;$('igo').disabled=false;
-    $('isum').textContent=`${imp.length} points found${r.noEl?`, ${r.noEl} without elevation`:''}${r.skipped?`, ${r.skipped} rows skipped (bad coordinates)`:''}.`;
+    $('isum').textContent=`${imp.length} points found${r.noEl?`, ${r.noEl} without elevation`:''}${r.noPl?`, ${r.noPl} without pole count (default used)`:''}${r.skipped?`, ${r.skipped} rows skipped (bad coordinates)`:''}.`;
   }catch{say('Could not read this file. In Excel use Save As CSV and import that.')}
 };
 $('igo').onclick=async()=>{
