@@ -31,7 +31,7 @@ img{max-width:100%;border-radius:6px;margin-top:8px}
 </style>
 </head>
 <body>
-<h1>Pole Survey <small class="mut">v2</small></h1>
+<h1>Pole Survey <small class="mut">v3</small></h1>
 <div id="msg" role="status"></div>
 
 <section>
@@ -52,6 +52,16 @@ img{max-width:100%;border-radius:6px;margin-top:8px}
 <label for="photo">Photo</label><input id="photo" type="file" accept="image/*" capture="environment">
 <div id="prev"></div>
 <div class="row"><button id="save" class="go">Save point</button><button id="clear">Clear</button></div>
+</section>
+
+<section>
+<h2>Interpolate poles in a straight line</h2>
+<div class="mut">Record only the first and last pole. Poles between them are placed at equal spacing on the straight line, with elevation interpolated.</div>
+<label for="ifrom">After point (sr. no.). The next saved point is the end pole.</label><input id="ifrom" type="number" inputmode="numeric">
+<label for="icnt">Number of poles in between</label><input id="icnt" type="number" inputmode="numeric" value="3">
+<label for="ipoles">Structure of these poles</label><select id="ipoles"></select>
+<div class="row"><button id="ipb">Preview</button></div>
+<div id="ipv"></div>
 </section>
 
 <section>
@@ -164,13 +174,13 @@ function render(){
   for(const p of pts.filter(p=>!q||String(p.sr)==q||p.name.toLowerCase().includes(q)).reverse()){
     const d=document.createElement('div');d.className='pt';
     const t=document.createElement('div');
-    t.textContent=`${p.sr}. ${TYPES[p.poles]}${p.name?' - '+p.name:''}${p.photo?' [photo]':''}${p.brk?' [new line]':''} (±${p.acc.toFixed(0)} m)`;
+    t.textContent=`${p.sr}. ${TYPES[p.poles]}${p.name?' - '+p.name:''}${p.photo?' [photo]':''}${p.brk?' [new line]':''}${p.interp?' [interpolated]':''} (±${p.acc.toFixed(0)} m)`;
     const box=document.createElement('div');box.style.display='flex';box.style.gap='6px';
     const e=document.createElement('button'),m=document.createElement('button'),x=document.createElement('button');
     e.textContent='Edit';m.textContent='Move';x.textContent='Delete';
     e.onclick=()=>{
       editId=p.id;poles=p.poles;photo=p.photo;
-      fix={lat:p.lat,lon:p.lon,alt:p.alt,acc:p.acc,altAcc:p.altAcc,n:p.n,time:p.time};
+      fix={lat:p.lat,lon:p.lon,alt:p.alt,acc:p.acc,altAcc:p.altAcc,n:p.n,time:p.time,interp:p.interp};
       $('sr').value=p.sr;$('name').value=p.name;$('note').value=p.note;$('photo').value='';$('brk').checked=!!p.brk;
       $('head').textContent='Editing point '+p.sr;$('save').textContent='Save changes';
       drawPoles();showFix();showPhoto();draft();$('head').scrollIntoView();
@@ -194,6 +204,38 @@ async function movePt(p){
   await run('pts','readwrite',o=>{let r;ch.forEach(q=>r=o.put(q));return r});
   await load();say(`Point ${from} is now ${to}. Points in between renumbered.`);
 }
+let ip=null;
+$('ipoles').innerHTML=TYPES.map((t,i)=>`<option value="${i}"${i==1?' selected':''}>${t}</option>`).join('');
+$('ipb').onclick=()=>{
+  const from=+$('ifrom').value,n=Math.round(+$('icnt').value),k=pts.findIndex(p=>p.sr==from);
+  if(k<0||k+1>=pts.length)return say('Enter the sr. no. of a point that has a next point.');
+  if(!(n>=1&&n<=50))return say('Enter 1 to 50 poles in between.');
+  const A=pts[k],B=pts[k+1],D=dist(A,B);
+  if(D<1)return say('The two end points are almost at the same place.');
+  ip={A,B,D,n,offs:Array(n).fill(0)};
+  let h=`<div class="mut" style="margin-top:8px">Points ${A.sr} to ${B.sr}: ${D.toFixed(1)} m apart. Offset moves a pole along the line: minus toward ${A.sr}, plus toward ${B.sr}. The next span changes by the opposite amount.</div><table style="width:100%;margin-top:6px"><tr><td>New sr.</td><td>Offset (m)</td><td>Span before (m)</td></tr>`;
+  for(let i=1;i<=n;i++)h+=`<tr><td>${A.sr+i}</td><td><input type="number" step="any" value="0" data-k="${i-1}"></td><td id="isp${i-1}"></td></tr>`;
+  h+=`<tr><td>${B.sr} (end, becomes ${B.sr+n})</td><td></td><td id="isp${n}"></td></tr></table><div class="row"><button id="ipa" class="go">Add these ${n} points</button></div>`;
+  $('ipv').innerHTML=h;ipSpans();$('ipa').onclick=ipAdd;
+};
+$('ipv').oninput=e=>{const k=e.target.dataset.k;if(k!=null){ip.offs[k]=+e.target.value||0;ipSpans()}};
+const ipPos=()=>ip.offs.map((o,i)=>ip.D/(ip.n+1)*(i+1)+o);
+function ipSpans(){
+  const e=[0,...ipPos(),ip.D];let ok=true;
+  for(let i=1;i<e.length;i++){const sp=e[i]-e[i-1],c=$('isp'+(i-1));ok=ok&&sp>0;c.textContent=sp.toFixed(2);c.style.color=sp>0?'':'#c00'}
+  $('ipa').disabled=!ok;return ok;
+}
+async function ipAdd(){
+  if(!ip||!ipSpans())return;
+  if(editId)return say('Save or Clear the open edit first.');
+  const {A,B,D,n}=ip,type=+$('ipoles').value,now=Date.now();
+  const add=ipPos().map((d,i)=>{const t=d/D;return{id:now+i,sr:A.sr+i+1,poles:type,name:'',note:'Interpolated',lat:A.lat+(B.lat-A.lat)*t,lon:A.lon+(B.lon-A.lon)*t,alt:A.alt!=null&&B.alt!=null?A.alt+(B.alt-A.alt)*t:null,acc:Math.max(A.acc,B.acc),altAcc:null,n:0,time:new Date().toISOString(),photo:null,brk:false,interp:true}});
+  const shift=pts.filter(p=>p.sr>A.sr).map(p=>({...p,sr:p.sr+n}));
+  await run('pts','readwrite',o=>{let r;[...shift,...add].forEach(q=>r=o.put(q));return r});
+  ip=null;$('ipv').innerHTML='';await load();
+  if(!fix&&!editId)$('sr').value=pts[pts.length-1].sr+1;
+  say(`Added ${n} interpolated poles as ${A.sr+1} to ${A.sr+n}. Later points renumbered.`);
+}
 $('find').oninput=render;
 $('off').onchange=()=>put('meta',{k:'off',v:+$('off').value});
 
@@ -211,8 +253,8 @@ function dist(a,b){
 function csvText(){
   const off=+$('off').value||0,f=(v,d)=>v==null?'':v.toFixed(d);
   let cum=0;const cs=pts.map((p,i)=>{if(!i||p.brk){cum=0;return['','','','']}const q=pts[i-1],h=dist(q,p),dz=p.alt!=null&&q.alt!=null?p.alt-q.alt:null,sp=dz==null?h:Math.hypot(h,dz);cum+=sp;return[f(h,2),f(dz,1),f(sp,2),f(cum,2)]});
-  const rows=[['Sr No','Poles','Pole Structure','Location Name','Remarks','Latitude','Longitude','GPS Elevation (m)','Corrected Elevation (m)','Accuracy (m)','Elevation Accuracy (m)','Readings','Not Connected To Previous','Horizontal Distance (m)','Elevation Difference (m)','Span Along Slope (m)','Cumulative Slope Length (m)','Captured At','Photo File','Map Link']];
-  pts.forEach((p,i)=>rows.push([p.sr,p.poles,TYPES[p.poles],p.name,p.note,f(p.lat,7),f(p.lon,7),f(p.alt,1),p.alt==null?'':f(p.alt+off,1),f(p.acc,1),f(p.altAcc,1),p.n,p.brk?'Yes':'',...cs[i],new Date(p.time).toLocaleString(),p.photo?photoName(p):'',`https://maps.google.com/?q=${p.lat.toFixed(7)},${p.lon.toFixed(7)}`]));
+  const rows=[['Sr No','Poles','Pole Structure','Location Name','Remarks','Latitude','Longitude','GPS Elevation (m)','Corrected Elevation (m)','Accuracy (m)','Elevation Accuracy (m)','Readings','Not Connected To Previous','Horizontal Distance (m)','Elevation Difference (m)','Span Along Slope (m)','Cumulative Slope Length (m)','Captured At','Photo File','Map Link','Point Type']];
+  pts.forEach((p,i)=>rows.push([p.sr,p.poles,TYPES[p.poles],p.name,p.note,f(p.lat,7),f(p.lon,7),f(p.alt,1),p.alt==null?'':f(p.alt+off,1),f(p.acc,1),f(p.altAcc,1),p.n,p.brk?'Yes':'',...cs[i],new Date(p.time).toLocaleString(),p.photo?photoName(p):'',`https://maps.google.com/?q=${p.lat.toFixed(7)},${p.lon.toFixed(7)}`,p.interp?'Interpolated':'Measured']));
   return '\ufeff'+rows.map(r=>r.map(v=>`"${String(v).replace(/"/g,'""')}"`).join(',')).join('\r\n');
 }
 function kmlText(){
